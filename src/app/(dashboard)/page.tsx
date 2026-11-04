@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { getHolidaysForRange } from "@/lib/holidays";
+import { mailDeadline } from "@/lib/event-status";
 import { usePermission } from "@/hooks/usePermission";
 import { PaymentAlertsCard } from "@/components/layout/PaymentAlertsCard";
 
@@ -185,16 +186,15 @@ export default function DashboardPage() {
     dAlerts.sort((a, b) => a.daysUntilDeadline - b.daysUntilDeadline);
     setDeadlineAlerts(dAlerts);
 
-    // 投函待ちアラート: 印刷済みだが未投函（投函期限＝会期7日前）
+    // 投函待ちアラート: 印刷済みだが未投函（投函期限＝会期の5配達日前。土日祝を除いて数える）
     // 会期がまだ終わっていない(end_date>=今日)印刷済みはすべて対象にする。
     // ＝会期開始後でも「投函漏れ（期限超過）」として赤で出し、見落としを防ぐ。
-    const DM_MAIL_LEAD = 7;
     const printedById = new Map<string, Event>();
     for (const e of [...horizon, ...(me as Event[])]) {
       if (e.dm_status === "印刷済み" && e.end_date >= t) printedById.set(e.id, e);
     }
     const mAlerts: DeadlineAlert[] = Array.from(printedById.values()).map((e) => {
-      const deadline = addDays(e.start_date, -DM_MAIL_LEAD);
+      const deadline = mailDeadline(e.start_date);
       return { event: e, deadline, daysUntilDeadline: diffDays(t, deadline) };
     });
     mAlerts.sort((a, b) => a.daysUntilDeadline - b.daysUntilDeadline);
@@ -545,7 +545,7 @@ export default function DashboardPage() {
               📮 投函待ちのDMハガキ
               <Badge variant="outline" className="bg-sky-100 text-sky-800 text-xs">{mailAlerts.length}</Badge>
             </CardTitle>
-            <p className="text-[10px] text-muted-foreground mt-0.5">印刷済みでまだ投函していないもの（投函目安＝会期7日前）。出したら「投函した」を押してください。</p>
+            <p className="text-[10px] text-muted-foreground mt-0.5">印刷済みでまだ投函していないもの（投函期限＝会期の5配達日前。土日祝は数えません）。出したら「投函した」を押してください。</p>
           </CardHeader>
           <CardContent className="px-4 pb-4">
             <div className="space-y-1.5">

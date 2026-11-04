@@ -1,5 +1,6 @@
 // 催事の日付・期限・ステータスに関する純粋関数。
 // 画面コンポーネントから切り出してユニットテスト可能にしたもの。
+import { getJapaneseHolidays } from "./holidays";
 
 /** YYYY-MM-DD 同士の日数差（to - from）。負なら from が後。 */
 export function diffDays(fromYmd: string, toYmd: string): number {
@@ -18,16 +19,41 @@ export function addDays(ymd: string, n: number): string {
   return `${y}-${m}-${dd}`;
 }
 
-/** DMの投函目安：会期開始の何日前までに投函するか（既定7日前）。 */
-export const DM_MAIL_LEAD_DAYS = 7;
+/** DMの投函期限：会期開始の何「配達日」前までに投函するか（既定5配達日前）。
+ *  はがき（普通郵便）は土日祝に配達されないため、暦日ではなく配達日で数える。
+ *  祝日のない週は従来の「7日前」と同じ日になり、連休を挟む週だけ自動で前倒しになる。
+ *  配達日数の前提（宇和島発）: 中国・四国・関西1日／その他2日／北海道・沖縄3日。
+ *  5配達日前なら最も遠い地域でも会期の2配達日前までに届く。 */
+export const DM_MAIL_LEAD_DELIVERY_DAYS = 5;
 
-/** 投函期限の日付（会期開始の lead 日前）。 */
-export function mailDeadline(startDate: string, lead = DM_MAIL_LEAD_DAYS): string {
-  return addDays(startDate, -lead);
+const holidayCache = new Map<number, Map<string, string>>();
+
+/** 普通郵便の配達がある日か（土日・祝日・1/2 は配達なし）。 */
+export function isDeliveryDay(ymd: string): boolean {
+  const dow = new Date(ymd + "T00:00:00").getDay();
+  if (dow === 0 || dow === 6) return false;
+  if (ymd.slice(5) === "01-02") return false; // 年始の配達休止日
+  const year = Number(ymd.slice(0, 4));
+  let holidays = holidayCache.get(year);
+  if (!holidays) {
+    holidays = getJapaneseHolidays(year);
+    holidayCache.set(year, holidays);
+  }
+  return !holidays.has(ymd);
 }
 
-/** 投函期限まであと何日（負＝超過）。 */
-export function daysToMailDeadline(today: string, startDate: string, lead = DM_MAIL_LEAD_DAYS): number {
+/** 投函期限の日付（会期開始の lead 配達日前。必ず平日になる）。 */
+export function mailDeadline(startDate: string, lead = DM_MAIL_LEAD_DELIVERY_DAYS): string {
+  let d = startDate;
+  for (let n = lead; n > 0; ) {
+    d = addDays(d, -1);
+    if (isDeliveryDay(d)) n--;
+  }
+  return d;
+}
+
+/** 投函期限まであと何日（暦日。負＝超過）。 */
+export function daysToMailDeadline(today: string, startDate: string, lead = DM_MAIL_LEAD_DELIVERY_DAYS): number {
   return diffDays(today, mailDeadline(startDate, lead));
 }
 

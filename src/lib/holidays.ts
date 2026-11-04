@@ -20,6 +20,12 @@ function getAutumnalEquinox(year: number): number {
   return Math.floor(23.2488 + 0.242194 * (year - 1980) - Math.floor((year - 1980) / 4));
 }
 
+/** Date → "YYYY-MM-DD"（ローカル日付）。
+ *  toISOString() はUTCに変換されるため、日本時間のブラウザでは前日にずれて
+ *  「国民の休日」が判定されなかった（サーバー=UTCでは正しく出て、結果が食い違う）。 */
+const toYmd = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 /** 指定年の祝日マップを返す (キー: "YYYY-MM-DD", 値: 祝日名) */
 export function getJapaneseHolidays(year: number): Map<string, string> {
   const holidays = new Map<string, string>();
@@ -56,10 +62,10 @@ export function getJapaneseHolidays(year: number): Map<string, string> {
       // 翌日以降で祝日でない最初の平日を振替休日にする
       let next = new Date(date);
       next.setDate(next.getDate() + 1);
-      while (holidays.has(next.toISOString().slice(0, 10))) {
+      while (holidays.has(toYmd(next))) {
         next.setDate(next.getDate() + 1);
       }
-      holidays.set(next.toISOString().slice(0, 10), `振替休日（${name}）`);
+      holidays.set(toYmd(next), `振替休日（${name}）`);
     }
   }
 
@@ -72,7 +78,7 @@ export function getJapaneseHolidays(year: number): Map<string, string> {
     if (diff === 2) {
       const between = new Date(d1);
       between.setDate(between.getDate() + 1);
-      const betweenStr = between.toISOString().slice(0, 10);
+      const betweenStr = toYmd(between);
       if (!holidays.has(betweenStr) && between.getDay() !== 0) {
         holidays.set(betweenStr, "国民の休日");
       }

@@ -14,6 +14,7 @@ import { Upload, Search, CheckCircle2, AlertTriangle, Plus } from "lucide-react"
 import { usePermission } from "@/hooks/usePermission";
 import { CustomerImportDialog } from "@/components/customers/CustomerImportDialog";
 import { segKey, type SegmentMaster } from "@/components/customers/types";
+import { mailDeadline, daysToMailDeadline } from "@/lib/event-status";
 
 type EventDM = {
   id: string;
@@ -209,19 +210,12 @@ export default function DMListPage() {
   // 会期終了済 (end_date < today) はデフォルトで除外。includePast=true で含める。
   const isUpcoming = (e: EventDM) => e.end_date >= today;
 
-  /** DM投函期限（会期開始の7日前）まであと何日か */
-  const MAIL_LEAD_DAYS = 7;
-  const daysToDeadline = (e: EventDM): number => {
-    const deadline = new Date(e.start_date + "T00:00:00");
-    deadline.setDate(deadline.getDate() - MAIL_LEAD_DAYS);
-    const now = new Date(today + "T00:00:00");
-    return Math.round((deadline.getTime() - now.getTime()) / 86400000);
-  };
+  /** DM投函期限（会期開始の5配達日前。土日祝を除いて数える）まであと何日か */
+  const daysToDeadline = (e: EventDM): number => daysToMailDeadline(today, e.start_date);
   const WD = ["日", "月", "火", "水", "木", "金", "土"];
   /** 投函期限の日付（M/D(曜)） */
   const deadlineDateStr = (e: EventDM): string => {
-    const d = new Date(e.start_date + "T00:00:00");
-    d.setDate(d.getDate() - MAIL_LEAD_DAYS);
+    const d = new Date(mailDeadline(e.start_date) + "T00:00:00");
     return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`;
   };
 
@@ -492,7 +486,7 @@ export default function DMListPage() {
                     </TableCell>
                     <TableCell className="text-sm hidden md:table-cell">
                       {e.start_date} 〜 {e.end_date}
-                      {/* 投函期限（会期7日前）の日付を常に表示 */}
+                      {/* 投函期限（会期の5配達日前）の日付を常に表示 */}
                       {!isPast && !isDone && (
                         <span className="ml-1 text-[10px] text-sky-700">投函期限 {deadlineDateStr(e)}</span>
                       )}
@@ -503,7 +497,7 @@ export default function DMListPage() {
                       ) : isDone ? (
                         <span className="ml-1 text-[10px] text-muted-foreground">投函済み</span>
                       ) : (() => {
-                        // DM投函期限（会期7日前）までの残り日数で警告
+                        // DM投函期限（会期の5配達日前）までの残り日数で警告
                         const d = daysToDeadline(e);
                         const cls = d < 0
                           ? "bg-red-200 text-red-800 font-bold"      // 期限超過

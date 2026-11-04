@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  diffDays, addDays, mailDeadline, daysToMailDeadline,
+  diffDays, addDays, mailDeadline, daysToMailDeadline, isDeliveryDay,
   isAwaitingMail, isPastEvent, isApplicationUrgent,
 } from "./event-status";
 
@@ -17,10 +17,31 @@ describe("diffDays / addDays", () => {
   });
 });
 
-describe("投函期限（会期7日前）", () => {
-  it("mailDeadline は会期開始の7日前", () => {
-    expect(mailDeadline("2026-07-08")).toBe("2026-07-01");
-    expect(mailDeadline("2026-07-08", 10)).toBe("2026-06-28");
+describe("isDeliveryDay（普通郵便の配達日）", () => {
+  it("平日は配達あり、土日・祝日・1/2 は配達なし", () => {
+    expect(isDeliveryDay("2026-07-01")).toBe(true);  // 水
+    expect(isDeliveryDay("2026-07-04")).toBe(false); // 土
+    expect(isDeliveryDay("2026-07-05")).toBe(false); // 日
+    expect(isDeliveryDay("2026-11-03")).toBe(false); // 文化の日
+    expect(isDeliveryDay("2026-09-22")).toBe(false); // 国民の休日（敬老の日と秋分の日の間）
+    expect(isDeliveryDay("2029-01-02")).toBe(false); // 年始の配達休止（火）
+  });
+});
+
+describe("投函期限（会期の5配達日前）", () => {
+  it("祝日のない週は従来の7日前と同じ日", () => {
+    expect(mailDeadline("2026-07-08")).toBe("2026-07-01"); // 水→前週の水
+    expect(mailDeadline("2026-07-08", 10)).toBe("2026-06-24");
+  });
+  it("連休を挟む週は前倒しになる", () => {
+    // 2026年シルバーウィーク(9/19〜23)。7日前(9/16・9/17)投函では会期当日〜翌日着になった実例
+    expect(mailDeadline("2026-09-23")).toBe("2026-09-14");
+    expect(mailDeadline("2026-09-24")).toBe("2026-09-14");
+    expect(mailDeadline("2026-11-25")).toBe("2026-11-17"); // 11/23 勤労感謝の日を挟む
+  });
+  it("土日始まりでも期限は必ず平日", () => {
+    expect(mailDeadline("2026-10-10")).toBe("2026-10-05"); // 土→月
+    expect(mailDeadline("2026-11-22")).toBe("2026-11-16"); // 日→月
   });
   it("daysToMailDeadline は残り日数（負＝超過）", () => {
     expect(daysToMailDeadline("2026-07-01", "2026-07-08")).toBe(0); // 今日が期限
