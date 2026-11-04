@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 //   ?action=token                       … 認証情報が正しいか（トークン取得テスト）
 //   ?action=send&text=...               … 現在の通知先へテスト送信
 //   ?action=create&title=..&members=a@x,b@y … 通知用トークルームを作成し channelId を返す
+//   ?action=lastnotify                  … 日次リマインド(cron)の実行ログ（直近14日）
 export async function GET(req: Request) {
   const sb = await createClient();
   const { data: { user } } = await sb.auth.getUser();
@@ -60,6 +61,26 @@ export async function GET(req: Request) {
       }
       return NextResponse.json({ ok: true, message: "直近のコールバック受信。channelId/userId をコピーして環境変数に設定してください。", records: data });
     }
+    if (action === "lastnotify") {
+      // 日次リマインド(cron)の実行ログ。直近14日分。「動いたか／送ったか／失敗したか」の確認用。
+      const { data } = await sb
+        .from("ai_reports")
+        .select("title, content")
+        .eq("kind", "lineworks_notify")
+        .order("title", { ascending: false })
+        .limit(14);
+      if (!data || data.length === 0) {
+        return NextResponse.json({ ok: true, message: "まだ実行ログがありません（ログ記録の導入後、最初の cron 実行＝翌朝8時以降に記録されます）。", days: [] });
+      }
+      const days = data.map((r) => {
+        try { return JSON.parse(r.content); } catch { return { date: r.title, runs: [] }; }
+      });
+      return NextResponse.json({
+        ok: true,
+        message: "by=vercel-cron が毎朝8時頃に1件あれば cron は稼働中。result: sent=送信した / none=対象なし / error=失敗。token は対象なしの日の認証チェック結果。",
+        days,
+      });
+    }
     if (action === "token") {
       const t = await getAccessToken();
       return NextResponse.json({ ok: true, message: "認証情報OK。トークンを取得できました。", tokenPrefix: t.slice(0, 12) + "…" });
@@ -77,7 +98,7 @@ export async function GET(req: Request) {
       const channelId = await createChannel(title, members);
       return NextResponse.json({ ok: true, channelId, message: `この channelId を Vercel の LINEWORKS_CHANNEL_ID に設定してください。` });
     }
-    return NextResponse.json({ error: "action=token | send | create を指定してください" }, { status: 400 });
+    return NextResponse.json({ error: "action=token | send | create | lastnotify を指定してください" }, { status: 400 });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }
