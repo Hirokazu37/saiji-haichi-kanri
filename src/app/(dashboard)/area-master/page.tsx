@@ -71,25 +71,32 @@ function SortableRow({
 
   return (
     <TableRow ref={setNodeRef} style={style}>
-      <TableCell className="w-10">
+      <TableCell className="w-8 px-1 @xl:w-10 @xl:px-2">
         {canEdit && (
           <button {...attributes} {...listeners} className="cursor-grab active:cursor-grabbing p-1 text-muted-foreground hover:text-foreground">
             <GripVertical className="h-4 w-4" />
           </button>
         )}
       </TableCell>
-      <TableCell className="text-xs text-muted-foreground">
+      {/* 表の枠が狭いとき（576px未満）は、地方名は見出し行にあるので色チップだけにする */}
+      <TableCell className="px-1 @xl:px-2 text-xs text-muted-foreground">
         <div className="flex items-center gap-1.5">
           <span className="inline-block w-4 h-4 rounded shrink-0" style={{ backgroundColor: area.color || "#ccc" }} />
-          {area.region || "—"}
+          <span className="hidden @xl:inline">{area.region || "—"}</span>
         </div>
       </TableCell>
-      <TableCell className="text-xs text-muted-foreground">{area.prefecture || "—"}</TableCell>
-      <TableCell className="font-medium">{area.name}</TableCell>
-      <TableCell className="text-sm">{hotelCount}件</TableCell>
-      <TableCell className="text-sm">{venueCount}件</TableCell>
+      <TableCell className="hidden @xl:table-cell text-xs text-muted-foreground">{area.prefecture || "—"}</TableCell>
+      {/* 長いエリア名は折り返す（横スクロールにしない）。枠が狭いときは都道府県を名前の下に小さく出す */}
+      <TableCell className="px-1 @xl:px-2 font-medium whitespace-normal">
+        {area.name}
+        {area.prefecture && (
+          <div className="@xl:hidden text-[11px] font-normal text-muted-foreground">{area.prefecture}</div>
+        )}
+      </TableCell>
+      <TableCell className="px-1 @xl:px-2 text-sm">{hotelCount}件</TableCell>
+      <TableCell className="px-1 @xl:px-2 text-sm">{venueCount}件</TableCell>
       {canEdit && (
-        <TableCell>
+        <TableCell className="px-1 @xl:px-2">
           <div className="flex gap-1">
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onEdit(area)}>
               <Pencil className="h-3 w-3" />
@@ -274,17 +281,19 @@ export default function AreaMasterPage() {
       {areas.length === 0 ? (
         <p className="text-muted-foreground">エリアが登録されていません。「新規登録」から追加してください。</p>
       ) : (
-        <div className="rounded-md border overflow-x-auto">
-          <Table className="min-w-[800px]">
+        <div className="@container rounded-md border overflow-x-auto">
+          {/* 最小幅は固定しない（以前の min-w-[800px] は枠 max-w-2xl=672px より広く、常に横スクロールになっていた）。
+              列の出し分けは画面幅ではなく枠の幅（@container）で決める。サイドバーの有無で枠幅が変わるため */}
+          <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10"></TableHead>
-                <TableHead className="w-20">地方</TableHead>
-                <TableHead className="w-24">都道府県</TableHead>
-                <TableHead>エリア名</TableHead>
-                <TableHead className="w-20">ホテル数</TableHead>
-                <TableHead className="w-20">百貨店数</TableHead>
-                {canEdit && <TableHead className="w-24">操作</TableHead>}
+                <TableHead className="w-8 px-1 @xl:w-10 @xl:px-2"></TableHead>
+                <TableHead className="px-1 @xl:px-2 @xl:w-20"><span className="hidden @xl:inline">地方</span></TableHead>
+                <TableHead className="hidden @xl:table-cell w-24">都道府県</TableHead>
+                <TableHead className="px-1 @xl:px-2">エリア名</TableHead>
+                <TableHead className="px-1 @xl:px-2 @xl:w-20 text-xs @xl:text-sm">ホテル数</TableHead>
+                <TableHead className="px-1 @xl:px-2 @xl:w-20 text-xs @xl:text-sm">百貨店数</TableHead>
+                {canEdit && <TableHead className="px-1 @xl:px-2 @xl:w-24 text-xs @xl:text-sm">操作</TableHead>}
               </TableRow>
             </TableHeader>
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
