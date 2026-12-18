@@ -118,19 +118,31 @@ export default function SalesPage() {
     return Array.from(ys).sort();
   }, [events]);
   const [calendarYear, setCalendarYear] = useState<number>(() => new Date().getFullYear());
-  // カレンダーの1日あたりの横幅(px)。ピンチ操作 or +/- で拡大縮小し、細い催事バーの文字を読めるようにする
-  const [calDayWidth, setCalDayWidth] = useState<number>(40);
+  // カレンダーの1日あたりの横幅(px)。
+  //   null = 全体表示（既定）: 画面の幅に合わせて1か月を横スクロールなしで表示する
+  //   数値 = 拡大表示: ＋/− やピンチで1日の幅を広げ、横スクロールで見る（細い催事バーの文字を読むため）
+  const [calDayWidth, setCalDayWidth] = useState<number | null>(null);
+  const calWrapRef = useRef<HTMLDivElement | null>(null);
+  const CAL_LABEL_W = 56; // 左端の「月 / A,B,C…」列の幅
+  const CAL_FIT_MIN_W = 600; // 全体表示でもこれより狭くはしない（スマホ用。入金管理カレンダーと同じ）
+  // 全体表示のときの1日の幅。拡大・縮小の起点と「全体表示に戻す」判定に使う
+  const fitDayWidth = () => {
+    const w = Math.max(calWrapRef.current?.clientWidth ?? 0, CAL_FIT_MIN_W);
+    return (w - CAL_LABEL_W) / 31;
+  };
   // 2本指ピンチで幅を変える（文字サイズは変えずに1日の幅だけ拡大）
   const pinchRef = useRef<{ dist: number; width: number } | null>(null);
   const touchDist = (t: React.TouchList) =>
     Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
   const onCalTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length === 2) pinchRef.current = { dist: touchDist(e.touches), width: calDayWidth };
+    if (e.touches.length === 2) pinchRef.current = { dist: touchDist(e.touches), width: calDayWidth ?? fitDayWidth() };
   };
   const onCalTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2 && pinchRef.current) {
       const ratio = touchDist(e.touches) / pinchRef.current.dist;
-      setCalDayWidth(Math.max(24, Math.min(160, Math.round(pinchRef.current.width * ratio))));
+      const next = Math.min(160, Math.round(pinchRef.current.width * ratio));
+      // 画面に収まる幅まで縮めたら全体表示に戻す
+      setCalDayWidth(next <= fitDayWidth() ? null : next);
     }
   };
   const onCalTouchEnd = () => { pinchRef.current = null; };
@@ -1054,22 +1066,32 @@ export default function SalesPage() {
                 <h2 className="text-sm font-bold">{calendarYear}年 催事カレンダー（売上付き）</h2>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                {/* カレンダーの横幅ズーム（文字サイズは変えず、1日の幅を広げて細い催事も読めるように） */}
+                {/* カレンダーの横幅。既定は「全体」（1か月が横スクロールなしで収まる）。
+                    ＋で1日の幅を広げると横スクロールになるが、細い催事の文字が読めるようになる */}
                 <div className="inline-flex items-center rounded-md border overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => setCalDayWidth((w) => Math.max(28, w - 16))}
+                    onClick={() => setCalDayWidth((w) => {
+                      if (w == null) return null;
+                      const next = w - 16;
+                      return next <= fitDayWidth() ? null : next;
+                    })}
                     className="px-2 h-7 text-sm font-bold bg-white hover:bg-muted disabled:opacity-40"
-                    disabled={calDayWidth <= 28}
+                    disabled={calDayWidth == null}
                     title="カレンダーを縮小"
                   >−</button>
-                  <span className="px-2 text-[11px] text-muted-foreground select-none">幅</span>
                   <button
                     type="button"
-                    onClick={() => setCalDayWidth((w) => Math.min(120, w + 16))}
+                    onClick={() => setCalDayWidth(null)}
+                    className={`px-2 h-7 text-[11px] border-l select-none ${calDayWidth == null ? "bg-emerald-50 text-emerald-800 font-semibold" : "bg-white text-muted-foreground hover:bg-muted"}`}
+                    title="1か月を横スクロールなしで表示"
+                  >全体</button>
+                  <button
+                    type="button"
+                    onClick={() => setCalDayWidth((w) => Math.min(120, Math.round((w ?? fitDayWidth()) + 16)))}
                     className="px-2 h-7 text-sm font-bold bg-white border-l hover:bg-muted disabled:opacity-40"
-                    disabled={calDayWidth >= 120}
-                    title="カレンダーを拡大（細い催事の文字が読めるようになります）"
+                    disabled={calDayWidth != null && calDayWidth >= 120}
+                    title="カレンダーを拡大（細い催事の文字が読めるようになります。横スクロールになります）"
                   >＋</button>
                 </div>
                 <span className="inline-flex items-center gap-2 text-[10px] flex-wrap">
@@ -1079,6 +1101,7 @@ export default function SalesPage() {
                 </span>
               </div>
             </div>
+            <div ref={calWrapRef} className="space-y-4">
             {calendarMonths.map((m) => {
               const todayStr = new Date().toISOString().slice(0, 10);
               return (
@@ -1090,8 +1113,9 @@ export default function SalesPage() {
                     onTouchMove={onCalTouchMove}
                     onTouchEnd={onCalTouchEnd}
                   >
-                    {/* 1日あたりの幅(calDayWidth)×日数 + ラベル列で全体幅を決める。2本指ピンチ or ＋/−で拡大縮小 */}
-                    <div style={{ minWidth: m.daysInMonth * calDayWidth + 56 }}>
+                    {/* 全体表示(null)なら枠の幅いっぱい＝横スクロールなし。
+                        拡大時は 1日の幅(calDayWidth)×日数 + ラベル列 で全体幅を決める。2本指ピンチ or ＋/−で拡大縮小 */}
+                    <div style={{ minWidth: calDayWidth == null ? CAL_FIT_MIN_W : m.daysInMonth * calDayWidth + CAL_LABEL_W }}>
                       {/* 月タイトル + 日付ヘッダ */}
                       <div className="flex border-b bg-white">
                         <div className="w-14 shrink-0 border-r flex flex-col items-center justify-center py-1.5 bg-emerald-50">
@@ -1162,7 +1186,7 @@ export default function SalesPage() {
                                     <Link
                                       key={en.event.id}
                                       href={`/events/${en.event.id}`}
-                                      className={`absolute top-0.5 rounded border-2 text-[11px] leading-snug px-1 py-0.5 overflow-hidden hover:opacity-80 transition-opacity z-[1] cursor-pointer print:no-underline ${barColor}`}
+                                      className={`@container absolute top-0.5 rounded border-2 text-[11px] leading-snug px-1 py-0.5 overflow-hidden hover:opacity-80 transition-opacity z-[1] cursor-pointer print:no-underline ${barColor}`}
                                       style={{ left: `${left}%`, width: `${width}%`, height: 70 }}
                                       title={`${venueLabel} (${en.event.start_date}〜${en.event.end_date}) ${salesLabel}`}
                                     >
@@ -1170,8 +1194,10 @@ export default function SalesPage() {
                                       <div className="truncate text-[10px] leading-tight text-black/60">
                                         {en.event.start_date.slice(5)}〜{en.event.end_date.slice(5)}
                                       </div>
-                                      {/* 金額は折り返して全部読めるように（短い催事でも省略しない） */}
-                                      <div className="text-[13px] leading-[1.1] font-bold break-all">
+                                      {/* 金額は省略しない。バーが細い（1〜2日の催事）ときは文字を小さくして
+                                          なるべく1行に収め、それでも入らなければ折り返す。
+                                          19cqw = バーの内側の幅の19%（「¥720,000」「売上未入力」が1行に入る大きさ） */}
+                                      <div className="leading-[1.1] font-bold break-all" style={{ fontSize: "clamp(10px, 19cqw, 13px)" }}>
                                         {salesLabel}
                                       </div>
                                     </Link>
@@ -1187,6 +1213,7 @@ export default function SalesPage() {
                 </Card>
               );
             })}
+            </div>
           </TabsContent>
 
           {/* タブ: 月次サマリ (前年比較) */}
