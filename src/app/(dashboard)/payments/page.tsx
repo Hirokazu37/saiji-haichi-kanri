@@ -27,6 +27,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Wallet, Download, Plus, Pencil, Trash2, ArrowUpRight, Calculator, Calendar as CalendarIcon, LayoutGrid, BarChart3, List, ChevronDown, ChevronRight } from "lucide-react";
 import { usePermission } from "@/hooks/usePermission";
 import { computePlannedPaymentDate } from "@/lib/payment-cycle";
+import { ensureEventPayments } from "@/lib/ensure-event-payments";
 import { PaymentAlertsCard } from "@/components/layout/PaymentAlertsCard";
 
 type EventLite = {
@@ -186,6 +187,19 @@ function PaymentsPageInner() {
   }, [supabase]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // 入金レコードが無い催事に自動作成する。
+  // 催事の登録・売上入力を経理閲覧権限の無い担当者が行うと、その場ではレコードを作れない
+  // （RLS で弾かれる）ため、ここで補わないとカレンダーに催事が出てこない。
+  // 作成された場合だけ一覧を取り直す。
+  useEffect(() => {
+    if (permLoading || !canViewPayments || !canEdit) return;
+    let cancelled = false;
+    ensureEventPayments(supabase).then((res) => {
+      if (!cancelled && res.createdEventIds.length > 0) fetchData();
+    });
+    return () => { cancelled = true; };
+  }, [permLoading, canViewPayments, canEdit, supabase, fetchData]);
 
   // クエリ ?edit=auto&event=<id> で来た場合、データ取得後に該当催事の編集ダイアログを自動で開く
   // (催事詳細「入金管理ページで編集」リンクからの遷移時の「堂巡り」を防ぐため)

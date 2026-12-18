@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { usePermission } from "@/hooks/usePermission";
+import { ensureEventPayments } from "@/lib/ensure-event-payments";
 
 export type PaymentAlertKind =
   | "recently_sales_pending"   // 終了から14日以内、日別売上が空
@@ -47,11 +48,14 @@ const emptyAlerts: PaymentAlerts = {
 };
 
 export function usePaymentAlerts(): PaymentAlerts {
-  const { canViewPayments, loading: permLoading } = usePermission();
+  const { canViewPayments, canEdit, loading: permLoading } = usePermission();
   const [state, setState] = useState<PaymentAlerts>(emptyAlerts);
 
-  const compute = useCallback(async () => {
+  const compute = useCallback(async (canCreate: boolean) => {
     const supabase = createClient();
+    // 入金レコードが無い催事（経理閲覧権限の無い担当者が登録した催事など）には、
+    // アラートを数える前に自動作成しておく。作れるのは編集権限もある人だけ。
+    if (canCreate) await ensureEventPayments(supabase);
     const today = new Date().toISOString().slice(0, 10);
 
     // 1. 対象期間の催事（過去半年〜未来半年）
@@ -186,8 +190,8 @@ export function usePaymentAlerts(): PaymentAlerts {
       setState({ ...emptyAlerts, loading: false });
       return;
     }
-    compute();
-  }, [permLoading, canViewPayments, compute]);
+    compute(canEdit);
+  }, [permLoading, canViewPayments, canEdit, compute]);
 
   return state;
 }
