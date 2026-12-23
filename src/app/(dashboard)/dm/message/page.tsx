@@ -65,6 +65,10 @@ const DM_STATUS_COLOR: Record<string, string> = {
   "印刷済み": "bg-green-50 text-green-700 border-green-200",
 };
 
+// 文字色。黒は .pc-msg の既定色と同じ。グレーは「小・注記」用の薄い色
+const TEXT_BLACK = "#1a1a1a";
+const TEXT_GRAY = "#555";
+
 // 見た目（サイズ・太さ）基準のスタイル。fs=ポイント
 type StyleDef = { value: string; name: string; short: string; fs: number; fw: number; color?: string; boxed?: boolean };
 const STYLES: StyleDef[] = [
@@ -73,7 +77,7 @@ const STYLES: StyleDef[] = [
   { value: "lg", name: "大・太字", short: "大", fs: 10.5, fw: 700 },
   { value: "md", name: "中", short: "中", fs: 10, fw: 600 },
   { value: "normal", name: "標準", short: "標準", fs: 9, fw: 400 },
-  { value: "sm", name: "小・注記", short: "小", fs: 7.5, fw: 400, color: "#555" },
+  { value: "sm", name: "小・注記", short: "小", fs: 7.5, fw: 400, color: TEXT_GRAY },
 ];
 const STYLE_MAP: Record<string, StyleDef> = Object.fromEntries(STYLES.map((s) => [s.value, s]));
 // 旧スタイル名 → 新スタイル
@@ -86,6 +90,9 @@ const effFs = (b: Block) => b.fs ?? styleOf(b).fs;
 const effBold = (b: Block) => b.bold ?? styleOf(b).fw >= 600;
 const effBoxed = (b: Block) => b.boxed ?? !!styleOf(b).boxed;
 const effColor = (b: Block) => b.color ?? styleOf(b).color;
+// 「小・注記」として作られた行は、文字サイズを大きくしてもグレーのまま残る。
+// 画面で見えて切り替えられるように、グレーかどうかをボタンで表示する。
+const isGray = (b: Block) => effColor(b) === TEXT_GRAY;
 // 行間(leading, pt)。未指定は自動（=文字サイズの1.5倍相当）。
 const effLh = (b: Block) => b.lh;
 // ベースラインシフト(pt)。＋で上へ。
@@ -706,6 +713,12 @@ export default function PostcardMessagePage() {
                       <button type="button" onClick={() => update(b.id, { boxed: !effBoxed(b) })} title="囲み枠"
                         className={cn("h-8 px-2 text-xs rounded-md border shrink-0", effBoxed(b) ? "bg-primary text-primary-foreground" : "bg-white text-muted-foreground hover:bg-muted")}>
                         囲み
+                      </button>
+                      {/* 文字色: グレー（薄い色）⇔ 黒 */}
+                      <button type="button" onClick={() => update(b.id, { color: isGray(b) ? TEXT_BLACK : TEXT_GRAY })}
+                        title="文字をグレー（薄い色）にします。もう一度押すと黒に戻ります"
+                        className={cn("h-8 px-2 text-xs rounded-md border shrink-0", isGray(b) ? "bg-primary text-primary-foreground" : "bg-white text-muted-foreground hover:bg-muted")}>
+                        グレー
                       </button>
                       {/* 並べ替え・削除 */}
                       <div className="flex items-center gap-1 ml-auto">
