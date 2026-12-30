@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient as createServiceClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { getAccessToken, sendText, createChannel, currentTarget } from "@/lib/lineworks";
+import { loadPaymentDigest, paymentDigestUserId, recentDigestLogs, sendPaymentDigest } from "@/lib/payment-digest-run";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,8 @@ export const dynamic = "force-dynamic";
 //   ?action=send&text=...               … 現在の通知先へテスト送信
 //   ?action=create&title=..&members=a@x,b@y … 通知用トークルームを作成し channelId を返す
 //   ?action=lastnotify                  … 日次リマインド(cron)の実行ログ（直近14日）
+//   ?action=paymentdigest               … 週次の入金確認依頼の文面プレビューと実行ログ（送信しない・経理閲覧権限が必要）
+//   ?action=paymentdigest&send=1        … 上の文面を、設定済みの宛先へ今すぐ送る（動作確認用）
 export async function GET(req: Request) {
   const sb = await createClient();
   const { data: { user } } = await sb.auth.getUser();
@@ -79,6 +82,30 @@ export async function GET(req: Request) {
         ok: true,
         message: "by=vercel-cron が毎朝8時頃に1件あれば cron は稼働中。result: sent=送信した / none=対象なし / error=失敗。token は対象なしの日の認証チェック結果。",
         days,
+      });
+    }
+    if (action === "paymentdigest") {
+      // 入金額が載るので、経理閲覧権限のある人だけ
+      const { data: prof } = await sb.from("user_profiles").select("can_view_payments").eq("id", user.id).maybeSingle();
+      if (!prof?.can_view_payments) return NextResponse.json({ error: "経理閲覧権限が必要です" }, { status: 403 });
+      const surl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+      const skey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+      if (!surl || !skey) return NextResponse.json({ error: "Supabase接続情報(SUPABASE_SERVICE_ROLE_KEY)が未設定です" }, { status: 500 });
+      const svc = createServiceClient(surl, skey, { auth: { persistSession: false } });
+      const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); // JST
+      const target = paymentDigestUserId() ? "設定あり" : "未設定（LINEWORKS_PAYMENT_USER_ID を設定するまで送信されません）";
+      if (url.searchParams.get("send") === "1") {
+        const run = await sendPaymentDigest(svc, today, { by: "manual", once: false });
+        return NextResponse.json({ ok: run.result === "sent", target, run });
+      }
+      const preview = await loadPaymentDigest(svc, today);
+      return NextResponse.json({
+        ok: true,
+        message: "送信はしていません。毎週月曜の朝8時頃に、下の text を宛先へ個別送信します（対象が無い週は送りません）。",
+        target,
+        counts: preview.counts,
+        text: preview.text,
+        logs: await recentDigestLogs(svc),
       });
     }
     if (action === "token") {

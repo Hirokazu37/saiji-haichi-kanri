@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { sendText, currentTarget, getAccessToken } from "@/lib/lineworks";
 import { mailDeadline } from "@/lib/event-status";
+import { sendPaymentDigest } from "@/lib/payment-digest-run";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -10,6 +11,11 @@ export const maxDuration = 30;
 function todayJst(): string {
   const jst = new Date(Date.now() + 9 * 3600 * 1000);
   return jst.toISOString().slice(0, 10);
+}
+
+// JSTで月曜かどうか（週次の入金確認依頼の曜日）
+function isMondayJst(): boolean {
+  return new Date(Date.now() + 9 * 3600 * 1000).getUTCDay() === 1;
 }
 
 type Ev = { venue: string; store_name: string | null; start_date: string; end_date: string; dm_status: string | null; status: string };
@@ -78,6 +84,13 @@ export async function GET(req: Request) {
   const log = await readRunLog(sb, today);
   const by: RunEntry["by"] = (req.headers.get("user-agent") || "").includes("vercel-cron") ? "vercel-cron" : "manual";
   const record = (e: Omit<RunEntry, "at" | "by">) => writeRunLog(sb, today, log, { at: nowJst(), by, ...e });
+
+  // 週1回（月曜朝の定期実行のときだけ）: 入金管理の確認依頼を経理担当者へ個別に送る。
+  // DM投函リマインドとは独立で、結果は別の実行ログ(kind=lineworks_payment_digest)に残る。
+  // 宛先(LINEWORKS_PAYMENT_USER_ID)が未設定の間は何も送らない。同じ日に2回は送らない。
+  if (by === "vercel-cron" && isMondayJst()) {
+    await sendPaymentDigest(sb, today, { by, once: true });
+  }
 
   const target = currentTarget();
   if (!target) {
