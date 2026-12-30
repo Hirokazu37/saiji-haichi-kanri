@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
+import { ESTIMATE_NOTE_TAG, estimateSalesFromPayments, type EstimatePayment, type SalesEstimate } from "@/lib/sales-estimate";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -23,7 +24,10 @@ type EventLite = {
   start_date: string;
   end_date: string;
   revenue: number | null;
+  notes: string | null;
 };
+
+type PayRow = EstimatePayment & { event_id: string };
 
 type AiReport = { id: string; title: string; content: string; created_at: string };
 
@@ -53,6 +57,7 @@ export default function SalesPage() {
   const supabase = createClient();
   const [events, setEvents] = useState<EventLite[]>([]);
   const [dailyRows, setDailyRows] = useState<DailyRow[]>([]);
+  const [payRows, setPayRows] = useState<PayRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
 
@@ -60,10 +65,10 @@ export default function SalesPage() {
     setLoading(true);
     // どちらも 1000 行を超えうるので、ページ送りで全件読む。
     // （以前は日別売上が先頭 1000 行で打ち切られ、一部の催事の金額が少なく表示されていた）
-    const [evtRes, dailyRes] = await Promise.all([
+    const [evtRes, dailyRes, payRes] = await Promise.all([
       fetchAllRows<EventLite>((from, to) =>
         supabase.from("events")
-          .select("id, name, venue, store_name, prefecture, start_date, end_date, revenue")
+          .select("id, name, venue, store_name, prefecture, start_date, end_date, revenue, notes")
           .order("start_date", { ascending: true })
           .order("id")
           .range(from, to)),
@@ -72,11 +77,19 @@ export default function SalesPage() {
           .select("event_id, date, amount, paypay_amount, tax_type, tax_rate")
           .order("id")
           .range(from, to)),
+      // 入金（売上未入力の催事に「入金額からの概算」を添えるためだけに使う。集計には入れない）
+      fetchAllRows<PayRow>((from, to) =>
+        supabase.from("event_payments")
+          .select("event_id, actual_amount, applied_rate, status")
+          .order("id")
+          .range(from, to)),
     ]);
     if (evtRes.error) console.error("[sales] events の取得に失敗:", evtRes.error);
     if (dailyRes.error) console.error("[sales] event_daily_revenue の取得に失敗:", dailyRes.error);
+    if (payRes.error) console.error("[sales] event_payments の取得に失敗:", payRes.error);
     setEvents(evtRes.data);
     setDailyRows(dailyRes.data);
+    setPayRows(payRes.data);
     setLoading(false);
   }, [supabase]);
 
@@ -108,6 +121,22 @@ export default function SalesPage() {
     }
     return map;
   }, [dailyRows, events]);
+
+  // 催事ID → 入金額からの売上概算（カレンダーの表示専用。売上の集計・前年比などには一切使わない）
+  const estimateByEvent = useMemo(() => {
+    const byEvent = new Map<string, PayRow[]>();
+    for (const p of payRows) {
+      const arr = byEvent.get(p.event_id) ?? [];
+      arr.push(p);
+      byEvent.set(p.event_id, arr);
+    }
+    const map = new Map<string, SalesEstimate>();
+    for (const [eventId, rows] of byEvent) {
+      const est = estimateSalesFromPayments(rows);
+      if (est) map.set(eventId, est);
+    }
+    return map;
+  }, [payRows]);
 
   // 検索フィルタ
   const filteredEvents = useMemo(() => {
@@ -1118,6 +1147,7 @@ export default function SalesPage() {
                 <span className="inline-flex items-center gap-2 text-[10px] flex-wrap">
                   <span className="inline-flex items-center gap-0.5"><span className="inline-block w-3 h-3 bg-emerald-100 border-2 border-emerald-500 rounded-sm"></span>売上入力済</span>
                   <span className="inline-flex items-center gap-0.5"><span className="inline-block w-3 h-3 bg-yellow-100 border-2 border-yellow-500 rounded-sm"></span>売上未入力(終了済)</span>
+                  <span className="inline-flex items-center gap-0.5"><span className="inline-block w-3 h-3 bg-emerald-50 border-2 border-dashed border-emerald-500 rounded-sm"></span>概算(入金額÷掛率の目安)</span>
                   <span className="inline-flex items-center gap-0.5"><span className="inline-block w-3 h-3 bg-gray-100 border-2 border-gray-400 rounded-sm"></span>未開催</span>
                 </span>
               </div>
@@ -1202,14 +1232,26 @@ export default function SalesPage() {
                                       ? "bg-yellow-100 border-yellow-500 text-yellow-900"
                                       : "bg-gray-100 border-gray-400 text-gray-700";
                                   const venueLabel = en.event.store_name ? `${en.event.venue} ${en.event.store_name}` : en.event.venue;
-                                  const salesLabel = hasSales ? `¥${en.sales.included.toLocaleString()}` : "売上未入力";
+                                  // 概算として合計だけ入れた催事（日別売上なし＋備考に目印）。実績と区別するため点線＋「約」で表示
+                                  const isEstimateEntered = hasSales && en.sales.source === "revenue" && (en.event.notes ?? "").includes(ESTIMATE_NOTE_TAG);
+                                  // 売上未入力だが入金はある催事 → 入金額と、そこから逆算した目安を添える
+                                  const est = !hasSales ? estimateByEvent.get(en.event.id) : undefined;
+                                  const salesLabel = hasSales
+                                    ? `${isEstimateEntered ? "約" : ""}¥${en.sales.included.toLocaleString()}`
+                                    : "売上未入力";
+                                  const estNote = isEstimateEntered
+                                    ? " ／ 入金額÷掛率で逆算した概算です（実績ではありません）"
+                                    : est
+                                      ? ` ／ 入金${est.partial ? "(一部)" : ""} ¥${est.paid.toLocaleString()}`
+                                        + (est.estimatedIncluded != null ? ` → 売上概算 約¥${est.estimatedIncluded.toLocaleString()}（入金額÷掛率の目安・税込。実績とは5%以上ずれることがあります）` : "（掛率が無いため概算なし）")
+                                      : "";
                                   return (
                                     <Link
                                       key={en.event.id}
                                       href={`/events/${en.event.id}`}
-                                      className={`@container absolute top-0.5 rounded border-2 text-[11px] leading-snug px-1 py-0.5 overflow-hidden hover:opacity-80 transition-opacity z-[1] cursor-pointer print:no-underline ${barColor}`}
+                                      className={`@container absolute top-0.5 rounded border-2 text-[11px] leading-snug px-1 py-0.5 overflow-hidden hover:opacity-80 transition-opacity z-[1] cursor-pointer print:no-underline ${isEstimateEntered ? "bg-emerald-50 border-emerald-500 border-dashed text-emerald-900" : barColor}`}
                                       style={{ left: `${left}%`, width: `${width}%`, height: 70 }}
-                                      title={`${venueLabel} (${en.event.start_date}〜${en.event.end_date}) ${salesLabel}`}
+                                      title={`${venueLabel} (${en.event.start_date}〜${en.event.end_date}) ${salesLabel}${estNote}`}
                                     >
                                       <div className="truncate font-semibold leading-tight text-[11px]">{venueLabel}</div>
                                       <div className="truncate text-[10px] leading-tight text-black/60">
@@ -1221,6 +1263,17 @@ export default function SalesPage() {
                                       <div className="leading-[1.1] font-bold break-all" style={{ fontSize: "clamp(10px, 19cqw, 13px)" }}>
                                         {salesLabel}
                                       </div>
+                                      {isEstimateEntered && (
+                                        <div className="leading-none text-[10px] text-emerald-900/70 truncate">概算（入金から逆算）</div>
+                                      )}
+                                      {est && (
+                                        <div className="leading-none text-yellow-900/80 break-all" style={{ fontSize: "clamp(8px, 15cqw, 10px)" }}>
+                                          <div>入金{est.partial ? "(一部)" : ""} ¥{est.paid.toLocaleString()}</div>
+                                          {est.estimatedIncluded != null && (
+                                            <div className="mt-px">概算 約¥{est.estimatedIncluded.toLocaleString()}</div>
+                                          )}
+                                        </div>
+                                      )}
                                     </Link>
                                   );
                                 })}
