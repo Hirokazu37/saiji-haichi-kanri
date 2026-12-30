@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
+  buildCashSettlement,
   buildPaymentRowsForEvent,
+  cashPendingPayment,
   deterministicPaymentId,
   ensureCutoffDate,
   type EnsureDaily,
@@ -203,5 +205,57 @@ describe("deterministicPaymentId", () => {
 describe("ensureCutoffDate", () => {
   it("今日から183日前の日付（これより前に終わった催事は対象外）", () => {
     expect(ensureCutoffDate(new Date(2026, 11, 18))).toBe("2026-06-18");
+  });
+});
+
+describe("現金売上の催事を入金済にそろえる", () => {
+  const day = (date: string, amount: number, extra: Partial<EnsureDaily> = {}): EnsureDaily => ({
+    date, amount, paypay_amount: 0, tax_type: "included", tax_rate: 0.08, ...extra,
+  });
+  const cashEvent = { end_date: "2026-11-08", is_cash_on_spot: true };
+
+  it("売上総額（税込）を会期最終日に現金で受領した扱いにする", () => {
+    expect(buildCashSettlement(cashEvent, [day("2026-11-07", 600000), day("2026-11-08", 540000)])).toEqual({
+      method: "cash",
+      status: "入金済",
+      planned_date: "2026-11-08",
+      planned_amount: 1140000,
+      planned_tax_type: "included",
+      actual_date: "2026-11-08",
+      actual_amount: 1140000,
+      applied_rate: 100,
+    });
+  });
+
+  it("PayPay分と税抜入力も税込の総額に含める", () => {
+    const r = buildCashSettlement(cashEvent, [
+      day("2026-11-07", 100000, { paypay_amount: 20000 }),
+      day("2026-11-08", 100000, { tax_type: "excluded" }),
+    ]);
+    expect(r?.actual_amount).toBe(120000 + 108000);
+  });
+
+  it("現金売上でない・売上未入力・合計0なら何もしない", () => {
+    expect(buildCashSettlement({ end_date: "2026-11-08", is_cash_on_spot: false }, [day("2026-11-07", 1000)])).toBeNull();
+    expect(buildCashSettlement(cashEvent, [])).toBeNull();
+    expect(buildCashSettlement(cashEvent, [day("2026-11-07", 0)])).toBeNull();
+  });
+
+  const ev = (is_cash_on_spot: boolean, payments: { id: string; status: string }[]) => ({
+    id: "e1", venue: "代々木公園", store_name: "渋谷区", start_date: "2026-11-07", end_date: "2026-11-08",
+    payer_master_id: null, force_direct: false, is_cash_on_spot, event_payments: payments,
+  });
+
+  it("自動で入金済にするのは、現金売上でレコードが1件・「予定」のときだけ", () => {
+    expect(cashPendingPayment(ev(true, [{ id: "p1", status: "予定" }]))).toEqual({ id: "p1", status: "予定" });
+    // 現金売上でない
+    expect(cashPendingPayment(ev(false, [{ id: "p1", status: "予定" }]))).toBeNull();
+    // 人が付けた状態は触らない
+    expect(cashPendingPayment(ev(true, [{ id: "p1", status: "入金済" }]))).toBeNull();
+    expect(cashPendingPayment(ev(true, [{ id: "p1", status: "保留" }]))).toBeNull();
+    expect(cashPendingPayment(ev(true, [{ id: "p1", status: "キャンセル" }]))).toBeNull();
+    // 複数行・0行は対象外
+    expect(cashPendingPayment(ev(true, [{ id: "p1", status: "予定" }, { id: "p2", status: "予定" }]))).toBeNull();
+    expect(cashPendingPayment(ev(true, []))).toBeNull();
   });
 });

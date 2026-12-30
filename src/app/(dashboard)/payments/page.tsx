@@ -196,7 +196,7 @@ function PaymentsPageInner() {
     if (permLoading || !canViewPayments || !canEdit) return;
     let cancelled = false;
     ensureEventPayments(supabase).then((res) => {
-      if (!cancelled && res.createdEventIds.length > 0) fetchData();
+      if (!cancelled && (res.createdEventIds.length > 0 || res.settledCashEventIds.length > 0)) fetchData();
     });
     return () => { cancelled = true; };
   }, [permLoading, canViewPayments, canEdit, supabase, fetchData]);

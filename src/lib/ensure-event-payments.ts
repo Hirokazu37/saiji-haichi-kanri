@@ -10,6 +10,11 @@
 //   - 入金元・サイクル・入金率は resolvePaymentSource で解決
 //   - 締日をまたぐ催事は computePaymentSplits で 1回目/2回目… に分ける
 //   - 百貨店マスターに無い催事は、入金元・予定日・金額が空の行だけ作る（後から手で設定）
+//
+// あわせて、現金売上（現地で現金回収）の催事は、売上が入った時点で入金レコードを
+// 「現金・入金済」に自動でそろえる。催事詳細の保存時にも同じ処理があるが、あちらは
+// 経理閲覧権限のある人が保存したときしか動かないため、権限の無い担当者が売上を入れた
+// 催事が「予定」のまま残っていた。
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { computePaymentSplits, computePlannedPaymentDate, resolvePaymentSource } from "./payment-cycle";
@@ -80,6 +85,41 @@ const excludedOf = (d: EnsureDaily) =>
 const includedOf = (d: EnsureDaily) =>
   d.tax_type === "excluded" ? Math.round(grossOf(d) * (1 + (d.tax_rate ?? DEFAULT_TAX_RATE))) : grossOf(d);
 
+/** 現金売上の催事で、受領済みとして記録する内容（催事詳細の保存時 cashFields と同じ）。 */
+export type CashSettlement = {
+  method: "cash";
+  status: "入金済";
+  planned_date: string;
+  planned_amount: number;
+  planned_tax_type: "included";
+  actual_date: string;
+  actual_amount: number;
+  applied_rate: 100;
+};
+
+/**
+ * 現金売上の催事の受領内容を組み立てる。売上総額（税込）を会期最終日に受領した扱い。
+ * 現金売上でない・売上が未入力（合計0以下）の場合は null。
+ */
+export function buildCashSettlement(
+  event: Pick<EnsureEvent, "end_date" | "is_cash_on_spot">,
+  daily: EnsureDaily[],
+): CashSettlement | null {
+  if (!event.is_cash_on_spot || daily.length === 0) return null;
+  const included = daily.reduce((s, d) => s + includedOf(d), 0);
+  if (included <= 0) return null;
+  return {
+    method: "cash",
+    status: "入金済",
+    planned_date: event.end_date,
+    planned_amount: included,
+    planned_tax_type: "included",
+    actual_date: event.end_date,
+    actual_amount: included,
+    applied_rate: 100,
+  };
+}
+
 /** 催事1件ぶんの入金レコード（締日またぎなら複数行）を組み立てる。DBには触らない。 */
 export function buildPaymentRowsForEvent(
   event: EnsureEvent,
@@ -93,20 +133,13 @@ export function buildPaymentRowsForEvent(
 
   // 現金持ち帰りで売上が入っている催事: 売上総額（税込）を受領済みとして記録する
   // （催事詳細の保存時と同じ扱い）
-  if (event.is_cash_on_spot && daily.length > 0) {
-    const included = daily.reduce((s, d) => s + includedOf(d), 0);
+  const cash = buildCashSettlement(event, daily);
+  if (cash) {
     return [{
       event_id: event.id,
       venue_master_id: vm?.id ?? null,
       payer_master_id: null,
-      planned_date: event.end_date,
-      planned_amount: included,
-      planned_tax_type: "included",
-      actual_date: event.end_date,
-      actual_amount: included,
-      method: "cash",
-      status: "入金済",
-      applied_rate: 100,
+      ...cash,
       period_start_date: null,
       period_end_date: null,
       installment_no: 1,
@@ -182,53 +215,58 @@ export function ensureCutoffDate(today: Date = new Date()): string {
 export type EnsureResult = {
   /** 今回レコードを作成した催事ID */
   createdEventIds: string[];
+  /** 今回「現金・入金済」にそろえた催事ID（現金売上で、売上入力済みなのに予定のままだったもの） */
+  settledCashEventIds: string[];
   error?: string;
 };
 
-type EventWithPayments = EnsureEvent & { event_payments: { id: string }[] | null };
+type ExistingPayment = { id: string; status: string };
+type EventWithPayments = EnsureEvent & { event_payments: ExistingPayment[] | null };
+
+/**
+ * 現金売上の催事のうち、入金レコードを自動で入金済にしてよいもの:
+ * レコードがちょうど1件で、まだ「予定」のもの。
+ * 入金済・保留・キャンセルは人が意図して付けた状態なので触らない。複数行ある催事も
+ * どの行に寄せるか決められないので触らない（手で直してもらう）。
+ */
+export function cashPendingPayment(event: EventWithPayments): ExistingPayment | null {
+  if (!event.is_cash_on_spot) return null;
+  const ps = event.event_payments ?? [];
+  if (ps.length !== 1 || ps[0].status !== "予定") return null;
+  return ps[0];
+}
 
 async function run(supabase: SupabaseClient): Promise<EnsureResult> {
-  // 1. 直近〜未来の催事と、その入金レコードの有無
+  const fail = (message: string): EnsureResult => ({ createdEventIds: [], settledCashEventIds: [], error: message });
+
+  // 1. 直近〜未来の催事と、その入金レコード
   const { data: evData, error: evErr } = await supabase
     .from("events")
-    .select("id, venue, store_name, start_date, end_date, payer_master_id, force_direct, is_cash_on_spot, event_payments(id)")
+    .select("id, venue, store_name, start_date, end_date, payer_master_id, force_direct, is_cash_on_spot, event_payments(id, status)")
     .gte("end_date", ensureCutoffDate())
     .order("start_date")
     .limit(1000);
-  if (evErr) return { createdEventIds: [], error: evErr.message };
+  if (evErr) return fail(evErr.message);
 
-  const missing = ((evData ?? []) as unknown as EventWithPayments[]).filter(
-    (e) => (e.event_payments ?? []).length === 0,
-  );
-  if (missing.length === 0) return { createdEventIds: [] };
+  const all = (evData ?? []) as unknown as EventWithPayments[];
+  // (a) 入金レコードが1件も無い催事 → 作る
+  const missing = all.filter((e) => (e.event_payments ?? []).length === 0);
+  // (b) 現金売上なのに「予定」のまま残っている催事 → 売上が入っていれば入金済にそろえる
+  const cashPending = all.filter((e) => cashPendingPayment(e) != null);
+  if (missing.length === 0 && cashPending.length === 0) return { createdEventIds: [], settledCashEventIds: [] };
 
-  // 2. マスターと日別売上（足りない催事の分だけ）
-  const venueNames = Array.from(new Set(missing.map((e) => e.venue)));
-  const [vmRes, pyRes] = await Promise.all([
-    supabase
-      .from("venue_master")
-      .select("id, venue_name, store_name, closing_day, pay_month_offset, pay_day, default_payer_id, direct_receive_rate, chouai_receive_rate")
-      .in("venue_name", venueNames),
-    supabase
-      .from("payer_master")
-      .select("id, name, closing_day, pay_month_offset, pay_day")
-      .eq("is_active", true),
-  ]);
-  if (vmRes.error) return { createdEventIds: [], error: vmRes.error.message };
-  if (pyRes.error) return { createdEventIds: [], error: pyRes.error.message };
-  const venues = (vmRes.data ?? []) as EnsureVenue[];
-  const payers = (pyRes.data ?? []) as EnsurePayer[];
-
+  // 2. 日別売上（対象の催事の分だけ）
+  const targets = [...missing, ...cashPending];
   const dailyByEvent = new Map<string, EnsureDaily[]>();
   const CHUNK = 40; // 40催事 × 会期十数日 なら1回の取得上限(1000行)に収まる
-  for (let i = 0; i < missing.length; i += CHUNK) {
-    const ids = missing.slice(i, i + CHUNK).map((e) => e.id);
+  for (let i = 0; i < targets.length; i += CHUNK) {
+    const ids = targets.slice(i, i + CHUNK).map((e) => e.id);
     const { data, error } = await supabase
       .from("event_daily_revenue")
       .select("event_id, date, amount, paypay_amount, tax_type, tax_rate")
       .in("event_id", ids)
       .limit(1000);
-    if (error) return { createdEventIds: [], error: error.message };
+    if (error) return fail(error.message);
     for (const d of (data ?? []) as (EnsureDaily & { event_id: string })[]) {
       const arr = dailyByEvent.get(d.event_id) ?? [];
       arr.push(d);
@@ -236,24 +274,64 @@ async function run(supabase: SupabaseClient): Promise<EnsureResult> {
     }
   }
 
-  // 3. 行を組み立てて、決め打ち id で登録（重複は無視）
-  const rows: (NewPaymentRow & { id: string })[] = [];
-  for (const e of missing) {
-    for (const r of buildPaymentRowsForEvent(e, venues, payers, dailyByEvent.get(e.id) ?? [])) {
-      rows.push({ id: await deterministicPaymentId(e.id, r.installment_no), ...r });
+  // 3. (a) 行を組み立てて、決め打ち id で登録（重複は無視）
+  let createdEventIds: string[] = [];
+  if (missing.length > 0) {
+    const venueNames = Array.from(new Set(missing.map((e) => e.venue)));
+    const [vmRes, pyRes] = await Promise.all([
+      supabase
+        .from("venue_master")
+        .select("id, venue_name, store_name, closing_day, pay_month_offset, pay_day, default_payer_id, direct_receive_rate, chouai_receive_rate")
+        .in("venue_name", venueNames),
+      supabase
+        .from("payer_master")
+        .select("id, name, closing_day, pay_month_offset, pay_day")
+        .eq("is_active", true),
+    ]);
+    if (vmRes.error) return fail(vmRes.error.message);
+    if (pyRes.error) return fail(pyRes.error.message);
+    const venues = (vmRes.data ?? []) as EnsureVenue[];
+    const payers = (pyRes.data ?? []) as EnsurePayer[];
+
+    const rows: (NewPaymentRow & { id: string })[] = [];
+    for (const e of missing) {
+      for (const r of buildPaymentRowsForEvent(e, venues, payers, dailyByEvent.get(e.id) ?? [])) {
+        rows.push({ id: await deterministicPaymentId(e.id, r.installment_no), ...r });
+      }
+    }
+    const { data: inserted, error: insErr } = await supabase
+      .from("event_payments")
+      .upsert(rows, { onConflict: "id", ignoreDuplicates: true })
+      .select("event_id");
+    if (insErr) return fail(insErr.message);
+
+    createdEventIds = Array.from(new Set(((inserted ?? []) as { event_id: string }[]).map((r) => r.event_id)));
+    if (createdEventIds.length > 0) {
+      console.log(`[ensure-event-payments] 入金レコードが無かった催事 ${createdEventIds.length} 件に自動作成しました`);
     }
   }
-  const { data: inserted, error: insErr } = await supabase
-    .from("event_payments")
-    .upsert(rows, { onConflict: "id", ignoreDuplicates: true })
-    .select("event_id");
-  if (insErr) return { createdEventIds: [], error: insErr.message };
 
-  const createdEventIds = Array.from(new Set(((inserted ?? []) as { event_id: string }[]).map((r) => r.event_id)));
-  if (createdEventIds.length > 0) {
-    console.log(`[ensure-event-payments] 入金レコードが無かった催事 ${createdEventIds.length} 件に自動作成しました`);
+  // 4. (b) 現金売上で売上が入っている催事を「現金・入金済」にそろえる
+  const settledCashEventIds: string[] = [];
+  for (const e of cashPending) {
+    const payment = cashPendingPayment(e);
+    const cash = buildCashSettlement(e, dailyByEvent.get(e.id) ?? []);
+    if (!payment || !cash) continue; // 売上未入力ならまだ何もしない
+    // 読んでから書くまでの間に誰かが手で変えていたら上書きしない（status=予定 のときだけ更新）
+    const { data: updated, error: upErr } = await supabase
+      .from("event_payments")
+      .update(cash)
+      .eq("id", payment.id)
+      .eq("status", "予定")
+      .select("id");
+    if (upErr) return { createdEventIds, settledCashEventIds, error: upErr.message };
+    if ((updated ?? []).length > 0) settledCashEventIds.push(e.id);
   }
-  return { createdEventIds };
+  if (settledCashEventIds.length > 0) {
+    console.log(`[ensure-event-payments] 現金売上の催事 ${settledCashEventIds.length} 件を入金済にそろえました`);
+  }
+
+  return { createdEventIds, settledCashEventIds };
 }
 
 // 同じ画面内でサイドバー・アラート・入金管理ページが同時に呼んでも1回だけ実行する。
@@ -262,7 +340,7 @@ const REUSE_MS = 60 * 1000;
 let lastRun: { promise: Promise<EnsureResult>; finishedAt: number | null } | null = null;
 
 /**
- * 入金レコードが無い催事に自動作成する。
+ * 入金レコードが無い催事に自動作成し、現金売上で売上入力済みの催事を入金済にそろえる。
  * 呼び出し側で「編集権限 + 経理閲覧権限」がある場合だけ呼ぶこと（無い人が呼んでも RLS で弾かれるだけ）。
  * 失敗しても例外は投げず、error に理由を入れて返す。
  */
@@ -274,7 +352,7 @@ export function ensureEventPayments(supabase: SupabaseClient): Promise<EnsureRes
   const entry: { promise: Promise<EnsureResult>; finishedAt: number | null } = {
     finishedAt: null,
     promise: run(supabase)
-      .catch((err): EnsureResult => ({ createdEventIds: [], error: String(err) }))
+      .catch((err): EnsureResult => ({ createdEventIds: [], settledCashEventIds: [], error: String(err) }))
       .then((res) => {
         if (res.error) console.error("[ensure-event-payments] error:", res.error);
         entry.finishedAt = Date.now();
