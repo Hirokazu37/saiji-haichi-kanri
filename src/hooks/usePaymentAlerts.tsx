@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { usePermission } from "@/hooks/usePermission";
+import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { ensureEventPayments } from "@/lib/ensure-event-payments";
 
 export type PaymentAlertKind =
@@ -72,12 +73,23 @@ export function usePaymentAlerts(): PaymentAlerts {
         .gte("start_date", fmt(halfYearAgo))
         .lte("start_date", fmt(halfYearLater))
         .order("start_date", { ascending: false }),
-      supabase
-        .from("event_payments")
-        .select("id, event_id, planned_date, planned_amount, applied_rate, status"),
-      supabase
-        .from("event_daily_revenue")
-        .select("event_id"),
+      // 以下 2 つは 1000 行を超えうるので、ページ送りで全件読む。
+      // （以前は日別売上が先頭 1000 行で打ち切られ、売上を入力済みの催事まで
+      //   「売上未入力」と数えてしまっていた）
+      fetchAllRows((from, to) =>
+        supabase
+          .from("event_payments")
+          .select("id, event_id, planned_date, planned_amount, applied_rate, status")
+          .order("id")
+          .range(from, to)),
+      // 対象は開始日が半年前以降の催事だけなので、日別売上もその日付以降に絞る
+      fetchAllRows((from, to) =>
+        supabase
+          .from("event_daily_revenue")
+          .select("event_id")
+          .gte("date", fmt(halfYearAgo))
+          .order("id")
+          .range(from, to)),
     ]);
 
     const events = (evtRes.data || []) as PaymentAlertEvent[];

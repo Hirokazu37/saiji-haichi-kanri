@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -57,12 +58,25 @@ export default function SalesPage() {
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    // どちらも 1000 行を超えうるので、ページ送りで全件読む。
+    // （以前は日別売上が先頭 1000 行で打ち切られ、一部の催事の金額が少なく表示されていた）
     const [evtRes, dailyRes] = await Promise.all([
-      supabase.from("events").select("id, name, venue, store_name, prefecture, start_date, end_date, revenue").order("start_date", { ascending: true }),
-      supabase.from("event_daily_revenue").select("event_id, date, amount, paypay_amount, tax_type, tax_rate"),
+      fetchAllRows<EventLite>((from, to) =>
+        supabase.from("events")
+          .select("id, name, venue, store_name, prefecture, start_date, end_date, revenue")
+          .order("start_date", { ascending: true })
+          .order("id")
+          .range(from, to)),
+      fetchAllRows<DailyRow>((from, to) =>
+        supabase.from("event_daily_revenue")
+          .select("event_id, date, amount, paypay_amount, tax_type, tax_rate")
+          .order("id")
+          .range(from, to)),
     ]);
-    setEvents((evtRes.data || []) as EventLite[]);
-    setDailyRows((dailyRes.data || []) as DailyRow[]);
+    if (evtRes.error) console.error("[sales] events の取得に失敗:", evtRes.error);
+    if (dailyRes.error) console.error("[sales] event_daily_revenue の取得に失敗:", dailyRes.error);
+    setEvents(evtRes.data);
+    setDailyRows(dailyRes.data);
     setLoading(false);
   }, [supabase]);
 
@@ -258,9 +272,13 @@ export default function SalesPage() {
         appByVenue.set(label, rec);
       }
       // 過去実績 (紙記録): 会場×年 + 初出店/最終出店年
-      const { data: legacy } = await supabase
-        .from("legacy_sales")
-        .select("venue_name, year, total_sales");
+      // legacy_sales は 2000 行を超えるので全件読む
+      const { data: legacy } = await fetchAllRows<{ venue_name: string; year: number; total_sales: number }>((from, to) =>
+        supabase
+          .from("legacy_sales")
+          .select("venue_name, year, total_sales")
+          .order("id")
+          .range(from, to));
       const legacyAll = new Map<string, { 初出店年: number; 最終出店年: number; 年別売上_2012年以降: Record<string, number> }>();
       for (const r of (legacy || []) as { venue_name: string; year: number; total_sales: number }[]) {
         const rec = legacyAll.get(r.venue_name) || { 初出店年: r.year, 最終出店年: r.year, 年別売上_2012年以降: {} };
@@ -378,11 +396,14 @@ export default function SalesPage() {
         s.replace(/[\s　・]/g, "").replace(/百貨店/g, "").replace(/店$/, "");
       const legacyByVenue = new Map<string, Record<string, number>>();
       try {
-        const { data: legacy } = await supabase
-          .from("legacy_sales")
-          .select("venue_name, year, total_sales")
-          .lt("year", lastYear)
-          .gte("year", thisYear - 10);
+        const { data: legacy } = await fetchAllRows<{ venue_name: string; year: number; total_sales: number }>((from, to) =>
+          supabase
+            .from("legacy_sales")
+            .select("venue_name, year, total_sales")
+            .lt("year", lastYear)
+            .gte("year", thisYear - 10)
+            .order("id")
+            .range(from, to));
         if (legacy && legacy.length > 0) {
           const topLabels = [...new Set([
             ...venueSummary.slice(0, 20).map((v) => v.label),
